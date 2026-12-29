@@ -110,6 +110,7 @@ function ocupar(i){
 
 // Só a vaga mais alta chama as mais baixas, para não duplicar ligações
 function procurar(){
+  desenhar();
   if(!peer||peer.disconnected)return;
   for(let i=0;i<vaga;i++){
     const id=idDa(i), antigo=pessoas.get(id);
@@ -157,8 +158,10 @@ function remover(id){
 function desenhar(){
   $('lista').replaceChildren(...[...pessoas.values()].filter(x=>x.audio.srcObject).map(x=>{
     const li=document.createElement('li'), n=document.createElement('span'), b=document.createElement('button');
-    n.textContent=x.nome||'Jogador';
-    b.textContent=x.mudo?'Ouvir':'Silenciar';
+    const e=x.chamada&&x.chamada.peerConnection?x.chamada.peerConnection.iceConnectionState:'closed';
+    const estado={connected:'voz conectada',completed:'voz conectada',new:'conectando',checking:'conectando',failed:'voz falhou',disconnected:'voz caiu',closed:'voz caiu'}[e];
+    n.textContent=(x.nome||'Jogador')+': '+estado;
+    b.textContent=x.mudo?'Voltar a ouvir':'Silenciar';
     b.onclick=()=>{x.mudo=!x.mudo;x.audio.muted=!somLigado||x.mudo;desenhar()};
     li.append(n,b);
     return li;
