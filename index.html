@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voz no Bloco</title>
+<style>
+:root{color-scheme:light dark;--fundo:#e8f0e4;--painel:#fff;--texto:#172418;--verde:#2f7d32;--terra:#76502f;--perigo:#b3261e}
+@media(prefers-color-scheme:dark){:root{--fundo:#141c15;--painel:#202b21;--texto:#eef5ea;--verde:#4c9a50;--terra:#b48a63;--perigo:#d9534a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fundo);color:var(--texto);font:17px/1.45 system-ui,sans-serif}
+main{max-width:430px;margin:auto;padding:18px;border-top:14px solid var(--verde)}
+h1{margin:4px 0 12px;font:800 30px ui-monospace,monospace;color:var(--terra)}
+label{display:block;margin-top:12px}
+input,button{font:inherit;width:100%;padding:13px;border-radius:4px;border:2px solid var(--terra);background:var(--painel);color:var(--texto)}
+button{margin-top:10px;font-weight:700;border-bottom-width:5px}
+button.principal{background:var(--verde);border-color:#1d4f20;color:#fff}
+button.desligado{background:var(--perigo);border-color:#6e1712;color:#fff}
+li{display:flex;gap:8px;align-items:center;justify-content:space-between;background:var(--painel);padding:6px 10px;margin-top:6px}
+li button{width:auto;margin:0;padding:6px 10px}
+ul{list-style:none;padding:0}
+[hidden]{display:none!important}
+small{display:block;margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+<h1>Voz no Bloco</h1>
+<section id="entrada">
+  <label>Seu apelido <input id="nome" maxlength="16" autocomplete="off"></label>
+  <label>Código da sala <input id="sala" maxlength="20" autocomplete="off" autocapitalize="characters"></label>
+  <button id="gerar">Criar código novo</button>
+  <button id="entrar" class="principal">Entrar na sala</button>
+</section>
+<section id="dentro" hidden>
+  <p>Sala <b id="titulo"></b></p>
+  <button id="mic" class="desligado">Microfone desligado (tocar para ligar)</button>
+  <button id="som">Áudio ligado (tocar para desligar)</button>
+  <ul id="lista"></ul>
+  <button id="sair">Sair da sala</button>
+</section>
+<p id="aviso" role="status"></p>
+<small>Envie o código só para quem você conhece e nunca o mostre em vídeo. Não diga seu nome completo, endereço ou escola. A conexão é direta entre os aparelhos, então pessoas na sala podem descobrir seu endereço IP. Máximo de 6 pessoas por sala. Projeto de fã, sem ligação com a Mojang ou a Microsoft.</small>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const MAX=6, pessoas=new Map();
+let peer, voz, vaga, sala, relogio, somLigado=true, ativo=false;
+
+try{$('nome').value=localStorage.nome||'';$('sala').value=localStorage.sala||''}catch(e){}
+const aviso=t=>$('aviso').textContent=t;
+const idDa=i=>'vozbloco-'+sala+'-'+i;
+
+$('gerar').onclick=()=>{
+  const l='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  $('sala').value=[...crypto.getRandomValues(new Uint8Array(8))].map(n=>l[n%32]).join('');
+};
+
+$('entrar').onclick=async()=>{
+  const nome=$('nome').value.trim();
+  sala=$('sala').value.toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(!nome||sala.length<6)return aviso('Escreva um apelido e um código com pelo menos 6 letras ou números.');
+  if(!window.Peer)return aviso('Não carregou. Confira a internet e atualize a página.');
+  try{localStorage.nome=nome;localStorage.sala=sala}catch(e){}
+  $('entrar').disabled=true;
+  aviso('Entrando...');
+  try{
+    voz=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  }catch(e){
+    $('entrar').disabled=false;
+    return aviso('Permita o microfone para este site nas configurações do Chrome.');
+  }
+  voz.getAudioTracks()[0].enabled=false;
+  ativo=true;
+  ocupar(0);
+};
+
+function ocupar(i){
+  if(i>=MAX){sair();return aviso('Sala cheia. Crie outro código.')}
+  const p=new Peer(idDa(i));
+  peer=p;
+  p.on('open',()=>{
+    vaga=i;
+    $('entrada').hidden=true;$('dentro').hidden=false;
+    $('titulo').textContent=sala;
+    aviso('Conectado. Pode voltar ao Minecraft.');
+    procurar();
+    clearInterval(relogio);
+    relogio=setInterval(procurar,5000);
+  });
+  p.on('error',e=>{
+    if(e.type==='unavailable-id'){p.destroy();ocupar(i+1)}
+    else if(e.type!=='peer-unavailable')aviso('Problema de conexão: '+e.type+'. Se não voltar, saia e entre de novo.');
+  });
+  p.on('disconnected',()=>{if(ativo&&peer===p&&!p.destroyed)setTimeout(()=>{if(!p.destroyed)p.reconnect()},3000)});
+  p.on('connection',dados=>{
+    const x=pessoa(dados.peer,dados.metadata);
+    x.dados=dados;
+    dados.on('open',()=>dados.send($('nome').value.trim()));
+    dados.on('close',()=>remover(dados.peer));
+  });
+  p.on('call',ch=>{
+    const x=pessoa(ch.peer,ch.metadata);
+    x.chamada=ch;
+    ch.answer(voz);
+    ouvir(x,ch);
+  });
+}
+
+// Só a vaga mais alta chama as mais baixas, para não duplicar ligações
+function procurar(){
+  if(!peer||peer.disconnected)return;
+  for(let i=0;i<vaga;i++){
+    const id=idDa(i), antigo=pessoas.get(id);
+    if(antigo){
+      if(antigo.audio.srcObject||Date.now()-antigo.desde<12000)continue;
+      remover(id);
+    }
+    const nome=$('nome').value.trim();
+    const x=pessoa(id);
+    x.dados=peer.connect(id,{metadata:nome});
+    x.dados.on('data',n=>{x.nome=String(n).slice(0,16);desenhar()});
+    x.dados.on('close',()=>remover(id));
+    x.chamada=peer.call(id,voz,{metadata:nome});
+    ouvir(x,x.chamada);
+  }
+}
+
+function pessoa(id,nome){
+  let x=pessoas.get(id);
+  if(!x){x={audio:new Audio(),desde:Date.now(),mudo:false};x.audio.autoplay=true;pessoas.set(id,x)}
+  if(nome)x.nome=String(nome).slice(0,16);
+  return x;
+}
+
+function ouvir(x,ch){
+  ch.on('stream',s=>{
+    x.audio.srcObject=s;
+    x.audio.muted=!somLigado||x.mudo;
+    x.audio.play().catch(()=>aviso('Toque no botão de áudio para ouvir.'));
+    desenhar();
+  });
+  ch.on('close',()=>remover(ch.peer));
+}
+
+function remover(id){
+  const x=pessoas.get(id);
+  if(!x)return;
+  pessoas.delete(id);
+  x.audio.srcObject=null;
+  x.chamada&&x.chamada.close();
+  x.dados&&x.dados.close();
+  desenhar();
+}
+
+function desenhar(){
+  $('lista').replaceChildren(...[...pessoas.values()].filter(x=>x.audio.srcObject).map(x=>{
+    const li=document.createElement('li'), n=document.createElement('span'), b=document.createElement('button');
+    n.textContent=x.nome||'Jogador';
+    b.textContent=x.mudo?'Ouvir':'Silenciar';
+    b.onclick=()=>{x.mudo=!x.mudo;x.audio.muted=!somLigado||x.mudo;desenhar()};
+    li.append(n,b);
+    return li;
+  }));
+}
+
+$('mic').onclick=()=>{
+  const t=voz.getAudioTracks()[0];
+  t.enabled=!t.enabled;
+  $('mic').textContent=t.enabled?'Microfone ligado (tocar para desligar)':'Microfone desligado (tocar para ligar)';
+  $('mic').className=t.enabled?'principal':'desligado';
+};
+
+$('som').onclick=()=>{
+  somLigado=!somLigado;
+  pessoas.forEach(x=>{x.audio.muted=!somLigado||x.mudo;if(somLigado)x.audio.play().catch(()=>{})});
+  $('som').textContent=somLigado?'Áudio ligado (tocar para desligar)':'Áudio desligado (tocar para ligar)';
+  $('som').className=somLigado?'':'desligado';
+};
+
+function sair(){
+  ativo=false;
+  clearInterval(relogio);
+  [...pessoas.keys()].forEach(remover);
+  peer&&peer.destroy();
+  voz&&voz.getTracks().forEach(t=>t.stop());
+  $('entrar').disabled=false;
+  $('entrada').hidden=false;$('dentro').hidden=true;
+  $('mic').textContent='Microfone desligado (tocar para ligar)';
+  $('mic').className='desligado';
+  aviso('');
+}
+$('sair').onclick=sair;
+</script>
+</body>
+</html>
