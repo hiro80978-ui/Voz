@@ -36,6 +36,7 @@ small{display:block;margin-top:18px}
   <p>Sala <b id="titulo"></b></p>
   <button id="mic" class="desligado">Microfone desligado (tocar para ligar)</button>
   <button id="som">Áudio ligado (tocar para desligar)</button>
+  <label>Volume dos amigos <input id="volume" type="range" min="0" max="1" step="0.05" value="1"></label>
   <ul id="lista"></ul>
   <button id="sair">Sair da sala</button>
 </section>
@@ -102,7 +103,7 @@ function ocupar(i){
     const x=pessoa(dados.peer,dados.metadata);
     x.dados=dados;
     dados.on('open',()=>dados.send($('nome').value.trim()));
-    dados.on('close',()=>remover(dados.peer));
+    dados.on('close',()=>{if(x.dados===dados&&pessoas.get(dados.peer)===x)remover(dados.peer)});
   });
   p.on('call',ch=>{
     const x=pessoa(ch.peer,ch.metadata);
@@ -119,14 +120,15 @@ function procurar(){
   for(let i=0;i<vaga;i++){
     const id=idDa(i), antigo=pessoas.get(id);
     if(antigo){
-      if(antigo.audio.srcObject||Date.now()-antigo.desde<12000)continue;
+      const pc=antigo.chamada&&antigo.chamada.peerConnection, e=pc&&pc.iceConnectionState;
+      if(e==='connected'||e==='completed'||Date.now()-antigo.desde<12000)continue;
       remover(id);
     }
     const nome=$('nome').value.trim();
     const x=pessoa(id);
     x.dados=peer.connect(id,{metadata:nome});
     x.dados.on('data',n=>{x.nome=String(n).slice(0,16);desenhar()});
-    x.dados.on('close',()=>remover(id));
+    x.dados.on('close',()=>{if(pessoas.get(id)===x)remover(id)});
     x.chamada=peer.call(id,voz,{metadata:nome});
     ouvir(x,x.chamada);
   }
@@ -142,11 +144,12 @@ function pessoa(id,nome){
 function ouvir(x,ch){
   ch.on('stream',s=>{
     x.audio.srcObject=s;
+    x.audio.volume=Number($('volume').value);
     x.audio.muted=!somLigado||x.mudo;
     x.audio.play().catch(()=>aviso('Toque no botão de áudio para ouvir.'));
     desenhar();
   });
-  ch.on('close',()=>remover(ch.peer));
+  ch.on('close',()=>{if(x.chamada===ch&&pessoas.get(ch.peer)===x)remover(ch.peer)});
 }
 
 function remover(id){
@@ -171,6 +174,8 @@ function desenhar(){
     return li;
   }));
 }
+
+$('volume').oninput=()=>pessoas.forEach(x=>{x.audio.volume=Number($('volume').value)});
 
 $('mic').onclick=()=>{
   const t=voz.getAudioTracks()[0];
