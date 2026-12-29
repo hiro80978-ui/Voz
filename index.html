@@ -45,6 +45,10 @@ small{display:block;margin-top:18px}
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
+const c={username:'8998b89a93710ffd0fb1d015',credential:'SqEro5fsEmK/0b+2'};
+const REDE=[{urls:'stun:stun.relay.metered.ca:80'},
+  {urls:['turn:standard.relay.metered.ca:80','turn:standard.relay.metered.ca:80?transport=tcp','turn:standard.relay.metered.ca:443','turns:standard.relay.metered.ca:443?transport=tcp'],...c},
+  {urls:['turn:global.relay.metered.ca:80','turns:global.relay.metered.ca:443?transport=tcp'],...c}];
 const MAX=6, pessoas=new Map();
 let peer, voz, vaga, sala, relogio, somLigado=true, ativo=false;
 
@@ -78,7 +82,7 @@ $('entrar').onclick=async()=>{
 
 function ocupar(i){
   if(i>=MAX){sair();return aviso('Sala cheia. Crie outro código.')}
-  const p=new Peer(idDa(i));
+  const p=new Peer(idDa(i),{config:{iceServers:REDE}});
   peer=p;
   p.on('open',()=>{
     vaga=i;
