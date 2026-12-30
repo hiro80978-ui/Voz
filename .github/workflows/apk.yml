@@ -34,9 +34,9 @@ jobs:
             compileSdk 35
             defaultConfig {
               applicationId 'br.voz.nobloco'
-              minSdk 26
+              minSdk 30
               targetSdk 34
-              versionCode 1
+              versionCode 2
               versionName '1.0'
             }
           }
@@ -48,7 +48,9 @@ jobs:
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <application android:label="Voz no Bloco" android:icon="@android:drawable/ic_btn_speak_now">
               <activity android:name=".Tela" android:exported="true" android:launchMode="singleTask"
                   android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale">
@@ -57,7 +59,7 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
-              <service android:name=".Servico" android:foregroundServiceType="microphone"/>
+              <service android:name=".Servico" android:foregroundServiceType="microphone|mediaProjection"/>
             </application>
           </manifest>
           EOF
@@ -70,10 +72,13 @@ jobs:
           import android.os.Bundle;
           import android.webkit.*;
           import android.widget.Toast;
+          import android.media.projection.MediaProjectionManager;
+          import android.net.Uri;
+          import android.provider.Settings;
 
           public class Tela extends Activity {
             static final String HOST = "hiro80978-ui.github.io";
-            WebView web;
+            static WebView web;
 
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
@@ -83,6 +88,7 @@ jobs:
               web.getSettings().setDomStorageEnabled(true);
               web.getSettings().setMediaPlaybackRequiresUserGesture(false);
               web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+              web.addJavascriptInterface(this, "App");
               web.setWebViewClient(new WebViewClient() {
                 @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                   return !HOST.equals(r.getUrl().getHost());
@@ -108,11 +114,30 @@ jobs:
               web.loadUrl("https://" + HOST + "/Voz/");
             }
 
+            @JavascriptInterface public void proximidade() {
+              runOnUiThread(() -> startActivityForResult(
+                  getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(), 2));
+            }
+
+            @JavascriptInterface public void bolinha() {
+              runOnUiThread(() -> {
+                if (!Settings.canDrawOverlays(this))
+                  startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                else startForegroundService(new Intent(this, Servico.class).putExtra("bolinha", true));
+              });
+            }
+
+            @Override protected void onActivityResult(int req, int res, Intent data) {
+              if (req == 2 && res == RESULT_OK)
+                startForegroundService(new Intent(this, Servico.class).putExtra("res", res).putExtra("data", data));
+            }
+
             @Override public void onBackPressed() { moveTaskToBack(true); }
 
             @Override protected void onDestroy() {
               stopService(new Intent(this, Servico.class));
               web.destroy();
+              web = null;
               super.onDestroy();
             }
           }
@@ -122,27 +147,234 @@ jobs:
           import android.app.*;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
-          import android.os.Build;
-          import android.os.IBinder;
+          import android.graphics.PixelFormat;
+          import android.hardware.display.*;
+          import android.media.*;
+          import android.media.projection.*;
+          import android.os.*;
+          import android.util.DisplayMetrics;
+          import android.view.*;
+          import android.webkit.WebView;
+          import android.widget.*;
+          import org.json.*;
 
           public class Servico extends Service {
+            MediaProjection mp;
+            VirtualDisplay vd;
+            ImageReader reader;
+            HandlerThread linha;
+            Handler fila;
+            Button bola;
+            LinearLayout painel;
+
             @Override public int onStartCommand(Intent i, int f, int id) {
               getSystemService(NotificationManager.class).createNotificationChannel(
                   new NotificationChannel("voz", "Voz", NotificationManager.IMPORTANCE_LOW));
               Notification n = new Notification.Builder(this, "voz")
                   .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                   .setContentTitle("Voz no Bloco ativo")
-                  .setContentText("Toque para abrir a sala")
                   .setContentIntent(PendingIntent.getActivity(this, 0,
                       new Intent(this, Tela.class), PendingIntent.FLAG_IMMUTABLE))
                   .build();
-              if (Build.VERSION.SDK_INT >= 30)
-                startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-              else startForeground(1, n);
+              boolean novaTela = i != null && i.hasExtra("data") && mp == null;
+              int tipo = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+              if (novaTela || mp != null) tipo |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+              startForeground(1, n, tipo);
+              if (novaTela) capturar(i.getIntExtra("res", 0), i.getParcelableExtra("data"));
+              if (i != null && i.hasExtra("bolinha") && bola == null) criarBolinha();
               return START_NOT_STICKY;
+            }
+
+            DisplayMetrics medidas() {
+              DisplayMetrics m = new DisplayMetrics();
+              getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(m);
+              return m;
+            }
+
+            void capturar(int res, Intent dados) {
+              linha = new HandlerThread("leitor");
+              linha.start();
+              fila = new Handler(linha.getLooper());
+              mp = getSystemService(MediaProjectionManager.class).getMediaProjection(res, dados);
+              mp.registerCallback(new MediaProjection.Callback() {
+                @Override public void onStop() { mp = null; linha.quitSafely(); }
+              }, fila);
+              DisplayMetrics m = medidas();
+              reader = ImageReader.newInstance(m.widthPixels, m.heightPixels, PixelFormat.RGBA_8888, 2);
+              vd = mp.createVirtualDisplay("voz", m.widthPixels, m.heightPixels, m.densityDpi,
+                  DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, null, null, fila);
+              fila.post(new Runnable() {
+                @Override public void run() {
+                  if (mp == null) return;
+                  DisplayMetrics m = medidas();
+                  if (m.widthPixels > m.heightPixels) {
+                    if (reader.getWidth() != m.widthPixels || reader.getHeight() != m.heightPixels) {
+                      vd.setSurface(null);
+                      reader.close();
+                      reader = ImageReader.newInstance(m.widthPixels, m.heightPixels, PixelFormat.RGBA_8888, 2);
+                      vd.resize(m.widthPixels, m.heightPixels, m.densityDpi);
+                    }
+                    vd.setSurface(reader.getSurface());
+                    fila.postDelayed(() -> ler(), 500);
+                  }
+                  fila.postDelayed(this, 4000);
+                }
+              });
+            }
+
+            // A imagem fica só na memória e é fechada logo após a leitura
+            void ler() {
+              if (mp == null) return;
+              try (Image img = reader.acquireLatestImage()) {
+                vd.setSurface(null);
+                if (img == null) return;
+                String p = Leitor.ler(img);
+                if (p != null) js("pos(" + p + ")");
+              } catch (Exception e) { android.util.Log.w("voz", e); }
+            }
+
+            void js(String codigo) {
+              WebView w = Tela.web;
+              if (w != null) w.post(() -> w.evaluateJavascript(codigo, null));
+            }
+
+            WindowManager.LayoutParams lugar(int largura, int y) {
+              WindowManager.LayoutParams l = new WindowManager.LayoutParams(largura, -2,
+                  WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+              l.gravity = Gravity.TOP | Gravity.END;
+              l.y = y;
+              return l;
+            }
+
+            void criarBolinha() {
+              bola = new Button(this);
+              bola.setText("\uD83C\uDFA4");
+              bola.setAlpha(0.7f);
+              bola.setOnClickListener(v -> {
+                if (painel != null) fechar();
+                else if (Tela.web != null) Tela.web.evaluateJavascript("lista()", this::abrir);
+              });
+              getSystemService(WindowManager.class).addView(bola, lugar(140, 0));
+            }
+
+            void abrir(String json) {
+              try {
+                JSONObject o = new JSONObject(json);
+                fechar();
+                painel = new LinearLayout(this);
+                painel.setOrientation(LinearLayout.VERTICAL);
+                painel.setBackgroundColor(0xEE202B21);
+                Button mic = new Button(this);
+                mic.setText(o.getBoolean("mic") ? "Desligar meu microfone" : "Ligar meu microfone");
+                mic.setOnClickListener(v -> { js("$('mic').click()"); fechar(); });
+                painel.addView(mic);
+                JSONArray a = o.getJSONArray("a");
+                for (int i = 0; i < a.length(); i++) {
+                  JSONObject x = a.getJSONObject(i);
+                  String id = x.getString("id");
+                  TextView nome = new TextView(this);
+                  nome.setTextColor(-1);
+                  nome.setText(x.getString("nome"));
+                  SeekBar s = new SeekBar(this);
+                  s.setMax(100);
+                  s.setProgress((int) (x.getDouble("v") * 100));
+                  s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    @Override public void onProgressChanged(SeekBar b, int p, boolean u) {
+                      js("vol(" + JSONObject.quote(id) + "," + p / 100f + ")");
+                    }
+                    @Override public void onStartTrackingTouch(SeekBar b) {}
+                    @Override public void onStopTrackingTouch(SeekBar b) {}
+                  });
+                  painel.addView(nome);
+                  painel.addView(s);
+                }
+                getSystemService(WindowManager.class).addView(painel, lugar(600, 130));
+              } catch (JSONException e) { android.util.Log.w("voz", e); }
+            }
+
+            void fechar() {
+              if (painel != null) getSystemService(WindowManager.class).removeView(painel);
+              painel = null;
+            }
+
+            @Override public void onDestroy() {
+              fechar();
+              if (bola != null) getSystemService(WindowManager.class).removeView(bola);
+              if (mp != null) mp.stop();
             }
             @Override public void onTaskRemoved(Intent i) { stopSelf(); }
             @Override public IBinder onBind(Intent i) { return null; }
+          }
+          EOF
+          cat > app/src/main/java/br/voz/Leitor.java <<'EOF'
+          package br.voz;
+          import android.media.Image;
+          import java.nio.ByteBuffer;
+          import java.util.regex.*;
+
+          // Compara o canto da tela com os números da fonte do Minecraft (5x7)
+          class Leitor {
+            static final int[][] NUM = {
+              {14,17,19,21,25,17,14}, {4,12,4,4,4,4,31}, {14,17,1,6,8,17,31}, {14,17,1,6,1,17,14},
+              {3,5,9,17,31,1,1}, {31,16,30,1,1,17,14}, {6,8,16,30,17,17,14}, {31,17,1,2,4,4,4},
+              {14,17,17,14,17,17,14}, {14,17,17,15,1,2,12}, {0,0,0,31,0,0,0}};
+
+            static String ler(Image img) {
+              Image.Plane p = img.getPlanes()[0];
+              ByteBuffer b = p.getBuffer();
+              int larg = img.getWidth() * 45 / 100, alt = img.getHeight() * 14 / 100;
+              boolean[][] m = new boolean[alt][larg];
+              int topo = -1;
+              for (int y = 0; y < alt; y++) {
+                int total = 0;
+                for (int x = 0; x < larg; x++) {
+                  int k = y * p.getRowStride() + x * p.getPixelStride();
+                  m[y][x] = (b.get(k) & 255) > 235 && (b.get(k + 1) & 255) > 235 && (b.get(k + 2) & 255) > 235;
+                  if (m[y][x]) total++;
+                }
+                if (topo < 0 && total >= 3) topo = y;
+              }
+              if (topo < 0) return null;
+              int x = 0;
+              while (x < larg && !coluna(m, x, topo, 40)) x++;
+              int fim = x;
+              while (fim < larg && coluna(m, fim, topo, 40)) fim++;
+              int s = Math.round((fim - x) / 5f);
+              if (s < 1) return null;
+              StringBuilder texto = new StringBuilder();
+              while (x < larg) {
+                if (!coluna(m, x, topo, 7 * s)) { x++; continue; }
+                int ini = x;
+                while (x < larg && coluna(m, x, topo, 7 * s)) x++;
+                int n = Math.round((x - ini) / (float) s);
+                char c = '?';
+                if (n == 1 && !coluna(m, ini, topo, 4 * s)) c = ',';
+                if (n == 5) {
+                  int melhor = 3;
+                  for (int d = 0; d < NUM.length; d++) {
+                    int erros = 0;
+                    for (int l = 0; l < 7; l++) {
+                      int bits = 0;
+                      for (int col = 0; col < 5; col++) {
+                        int py = topo + l * s + s / 2, px = ini + col * s + s / 2;
+                        bits = bits * 2 + (py < alt && px < larg && m[py][px] ? 1 : 0);
+                      }
+                      erros += Integer.bitCount(bits ^ NUM[d][l]);
+                    }
+                    if (erros < melhor) { melhor = erros; c = d == 10 ? '-' : (char) ('0' + d); }
+                  }
+                }
+                texto.append(c);
+              }
+              Matcher r = Pattern.compile("(-?\\d{1,7}),(-?\\d{1,4}),(-?\\d{1,7})").matcher(texto);
+              return r.find() ? r.group() : null;
+            }
+
+            static boolean coluna(boolean[][] m, int x, int topo, int h) {
+              for (int y = topo; y < topo + h && y < m.length; y++) if (m[y][x]) return true;
+              return false;
+            }
           }
           EOF
       - name: Compilar
