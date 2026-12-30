@@ -29,6 +29,10 @@ small{display:block;margin-top:18px}
 <section id="entrada">
   <label>Seu apelido <input id="nome" maxlength="16" autocomplete="off"></label>
   <label>Código da sala <input id="sala" maxlength="20" autocomplete="off" autocapitalize="characters"></label>
+  <div id="secreto" hidden>
+    <label>Usuário TURN <input id="tu" autocomplete="off" autocapitalize="off"></label>
+    <label>Senha TURN <input id="tp" type="password" autocomplete="off"></label>
+  </div>
   <button id="gerar">Criar código novo</button>
   <button id="entrar" class="principal">Entrar na sala</button>
 </section>
@@ -37,6 +41,8 @@ small{display:block;margin-top:18px}
   <button id="mic" class="desligado">Microfone desligado (tocar para ligar)</button>
   <button id="som">Áudio ligado (tocar para desligar)</button>
   <label>Volume dos amigos <input id="volume" type="range" min="0" max="1" step="0.05" value="1"></label>
+  <button id="prox" hidden>Ativar proximidade</button>
+  <button id="bola" hidden>Mostrar bolinha no jogo</button>
   <ul id="lista"></ul>
   <button id="sair">Sair da sala</button>
 </section>
@@ -46,16 +52,24 @@ small{display:block;margin-top:18px}
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-const c={username:'8998b89a93710ffd0fb1d015',credential:'SqEro5fsEmK/0b+2'};
-const REDE=[{urls:'stun:stun.relay.metered.ca:80'},
-  {urls:['turn:standard.relay.metered.ca:80','turn:standard.relay.metered.ca:80?transport=tcp','turn:standard.relay.metered.ca:443','turns:standard.relay.metered.ca:443?transport=tcp'],...c},
-  {urls:['turn:global.relay.metered.ca:80','turns:global.relay.metered.ca:443?transport=tcp'],...c}];
+// Sem senha no código: a retransmissão só é usada por quem digitar a credencial no campo escondido
+function rede(){
+  const lista=[{urls:['stun:stun.l.google.com:19302','stun:stun.relay.metered.ca:80']}];
+  const username=$('tu').value.trim(), credential=$('tp').value.trim();
+  if(username&&credential)lista.push({urls:['turn:global.relay.metered.ca:80','turn:global.relay.metered.ca:80?transport=tcp','turns:global.relay.metered.ca:443?transport=tcp','turn:standard.relay.metered.ca:443'],username,credential});
+  return lista;
+}
+const OPC={sdpTransform:s=>s.replace('useinbandfec=1','useinbandfec=1;usedtx=1;maxaveragebitrate=40000')};
 const MAX=6, pessoas=new Map();
 let peer, voz, vaga, sala, relogio, somLigado=true, ativo=false;
 
 try{$('nome').value=localStorage.nome||'';$('sala').value=localStorage.sala||''}catch(e){}
 const aviso=t=>$('aviso').textContent=t;
 const idDa=i=>'vozbloco-'+sala+'-'+i;
+
+let toques=0;
+document.querySelector('h1').onclick=()=>{if(++toques>=5)$('secreto').hidden=false};
+try{$('tu').value=localStorage.tu||'';$('tp').value=localStorage.tp||''}catch(e){}
 
 $('gerar').onclick=()=>{
   const l='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -67,7 +81,7 @@ $('entrar').onclick=async()=>{
   sala=$('sala').value.toUpperCase().replace(/[^A-Z0-9]/g,'');
   if(!nome||sala.length<6)return aviso('Escreva um apelido e um código com pelo menos 6 letras ou números.');
   if(!window.Peer)return aviso('Não carregou. Confira a internet e atualize a página.');
-  try{localStorage.nome=nome;localStorage.sala=sala}catch(e){}
+  try{localStorage.nome=nome;localStorage.sala=sala;localStorage.tu=$('tu').value;localStorage.tp=$('tp').value}catch(e){}
   $('entrar').disabled=true;
   aviso('Entrando...');
   try{
@@ -83,7 +97,7 @@ $('entrar').onclick=async()=>{
 
 function ocupar(i){
   if(i>=MAX){sair();return aviso('Sala cheia. Crie outro código.')}
-  const p=new Peer(idDa(i),{config:{iceServers:REDE}});
+  const p=new Peer(idDa(i),{config:{iceServers:rede()}});
   peer=p;
   p.on('open',()=>{
     vaga=i;
@@ -102,13 +116,14 @@ function ocupar(i){
   p.on('connection',dados=>{
     const x=pessoa(dados.peer,dados.metadata);
     x.dados=dados;
+    dados.on('data',m=>recebe(x,m));
     dados.on('open',()=>dados.send($('nome').value.trim()));
     dados.on('close',()=>{if(x.dados===dados&&pessoas.get(dados.peer)===x)remover(dados.peer)});
   });
   p.on('call',ch=>{
     const x=pessoa(ch.peer,ch.metadata);
     x.chamada=ch;
-    ch.answer(voz);
+    ch.answer(voz,OPC);
     ouvir(x,ch);
   });
 }
@@ -127,9 +142,9 @@ function procurar(){
     const nome=$('nome').value.trim();
     const x=pessoa(id);
     x.dados=peer.connect(id,{metadata:nome});
-    x.dados.on('data',n=>{x.nome=String(n).slice(0,16);desenhar()});
+    x.dados.on('data',m=>recebe(x,m));
     x.dados.on('close',()=>{if(pessoas.get(id)===x)remover(id)});
-    x.chamada=peer.call(id,voz,{metadata:nome});
+    x.chamada=peer.call(id,voz,{metadata:nome,...OPC});
     ouvir(x,x.chamada);
   }
 }
@@ -144,7 +159,7 @@ function pessoa(id,nome){
 function ouvir(x,ch){
   ch.on('stream',s=>{
     x.audio.srcObject=s;
-    x.audio.volume=Number($('volume').value);
+    aplicar();
     x.audio.muted=!somLigado||x.mudo;
     x.audio.play().catch(()=>aviso('Toque no botão de áudio para ouvir.'));
     desenhar();
@@ -166,8 +181,9 @@ function desenhar(){
   $('lista').replaceChildren(...[...pessoas.values()].filter(x=>x.audio.srcObject).map(x=>{
     const li=document.createElement('li'), n=document.createElement('span'), b=document.createElement('button');
     const e=x.chamada&&x.chamada.peerConnection?x.chamada.peerConnection.iceConnectionState:'closed';
-    const estado={connected:'voz conectada',completed:'voz conectada',new:'conectando',checking:'conectando',failed:'voz falhou',disconnected:'voz caiu',closed:'voz caiu'}[e];
-    n.textContent=(x.nome||'Jogador')+': '+estado;
+    const estado={connected:'voz conectada',completed:'voz conectada',new:'conectando',checking:'conectando',failed:'a rede não permitiu',disconnected:'voz caiu',closed:'voz caiu'}[e];
+    const d=dist(x);
+    n.textContent=(x.nome||'Jogador')+': '+estado+(d===null?'':', '+Math.round(d)+' blocos');
     b.textContent=x.mudo?'Voltar a ouvir':'Silenciar';
     b.onclick=()=>{x.mudo=!x.mudo;x.audio.muted=!somLigado||x.mudo;desenhar()};
     li.append(n,b);
@@ -175,7 +191,20 @@ function desenhar(){
   }));
 }
 
-$('volume').oninput=()=>pessoas.forEach(x=>{x.audio.volume=Number($('volume').value)});
+let eu=null;
+const dist=x=>eu&&x.pos&&Date.now()-x.quando<30000?Math.hypot(...eu.map((v,i)=>v-x.pos[i])):null;
+// até 8 blocos: volume cheio; a partir de 48: mudo
+function aplicar(){pessoas.forEach(x=>{const d=dist(x), f=d===null?1:Math.max(0,Math.min(1,(48-d)/40));x.audio.volume=Number($('volume').value)*(x.v??1)*f})}
+function recebe(x,m){
+  if(typeof m==='string')x.nome=m.slice(0,16);
+  else if(m&&Array.isArray(m.p)&&m.p.length===3&&m.p.every(Number.isFinite)){x.pos=m.p;x.quando=Date.now()}
+  aplicar();desenhar();
+}
+function pos(a,b,c){eu=[a,b,c];pessoas.forEach(x=>{if(x.dados&&x.dados.open)x.dados.send({p:eu})});aplicar();aviso('Sua posição: '+eu.join(', '))}
+function lista(){return{mic:!!(voz&&voz.getAudioTracks()[0].enabled),a:[...pessoas].filter(([,x])=>x.audio.srcObject).map(([id,x])=>({id,nome:x.nome||'Jogador',v:x.v??1}))}}
+function vol(id,v){const x=pessoas.get(id);if(x){x.v=v;aplicar()}}
+if(window.App){$('prox').hidden=$('bola').hidden=false;$('prox').onclick=()=>App.proximidade();$('bola').onclick=()=>App.bolinha()}
+$('volume').oninput=aplicar;
 
 $('mic').onclick=()=>{
   const t=voz.getAudioTracks()[0];
